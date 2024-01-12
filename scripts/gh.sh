@@ -199,7 +199,7 @@ stripsecrets ()
         echo 'regex:(?m)((rcon|sv|tv)_password \".*)==>// ***REPLACED SRC PASSWORD***';
         echo 'regex:(?m)(.*/api/webhook.*\b)==>***REPLACED PRIVATE URL***';
         echo 'regex:(?m)(.*_apikey.*)==>***REPLACED API KEY***';
-        echo 'regex:(?m)(.*sentry_dsn_url*)==>***REPLACED API KEY***';
+        echo 'regex:(?m)(^.*sentry_dsn_url.*$)==>***REPLACED API KEY***';
     } >> regex.txt
 
     # quite dumb that i need to do this lol, this ignores our bins
