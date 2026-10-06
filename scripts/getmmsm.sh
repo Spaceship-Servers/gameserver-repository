@@ -1,21 +1,30 @@
 #!/bin/bash
 
-latestMM=$(curl https://mms.alliedmods.net/mmsdrop/2.0/mmsource-latest-linux -s -S)
-latestSM=$(curl https://sm.alliedmods.net/smdrop/1.12/sourcemod-latest-linux -s -S)
+# newest 1.12 tag on github, e.g. 1.12.0.7255. not using releases/latest, that'd jump to 2.0 / 1.13 once they go stable
+latest_tag() {
+    git ls-remote --tags --refs "https://github.com/alliedmodders/$1" 'refs/tags/1.12.0.*' | sed 's|.*/||' | sort -V | tail -n1
+}
 
-mm_url="https://mms.alliedmods.net/mmsdrop/2.0/${latestMM}"
-sm_url="https://sm.alliedmods.net/smdrop/1.12/${latestSM}"
+mm_tag=$(latest_tag metamod-source)
+sm_tag=$(latest_tag sourcemod)
 
-if [[ ! ${mm_url} =~ .*"tar.gz"$ ]]; then
+latestMM="mmsource-1.12.0-git${mm_tag##*.}-linux.tar.gz"
+latestSM="sourcemod-1.12.0-git${sm_tag##*.}-linux.tar.gz"
+
+mm_url="https://github.com/alliedmodders/metamod-source/releases/download/${mm_tag}/${latestMM}"
+sm_url="https://github.com/alliedmodders/sourcemod/releases/download/${sm_tag}/${latestSM}"
+
+if [[ -z ${mm_tag} ]]; then
     echo "mm url is not fine; ${mm_url}"
     exit 1
 fi
 
-if [[ ! ${sm_url} =~ .*"tar.gz"$ ]]; then
+if [[ -z ${sm_tag} ]]; then
     echo "sm url is not fine; ${sm_url}"
     exit 1
 fi
 
+echo ${mm_url}
 echo ${sm_url}
 
 export destfolder="mmsm_xtracted"
@@ -32,11 +41,11 @@ echo "cding to destfolder"
 cd /tmp/$destfolder
 
 echo "Curling Metamod Source"
-curl "$mm_url" --output "${latestMM}" --limit-rate 4M
+curl -fL "$mm_url" --output "${latestMM}" --limit-rate 4M || exit 1
 
 
 echo "Curling SourceMod"
-curl "$sm_url" --output "${latestSM}" --limit-rate 4M
+curl -fL "$sm_url" --output "${latestSM}" --limit-rate 4M || exit 1
 
 echo "Untarring Metamod Source"
 tar xfv "${latestMM}" # -C "$destfolder"
@@ -44,7 +53,7 @@ echo "Untarring Metamod Source"
 tar xfv "${latestSM}" # -C "$destfolder"
 
 echo "rming tgz"
-rm ./*.tgz -fv
+rm -fv -- "${latestMM}" "${latestSM}"
 
 
 echo "rming junk"
