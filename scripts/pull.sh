@@ -81,7 +81,7 @@ info "-> removing all .so files so we don't crash!"
 find ./tf/addons/ -name *.so -exec rm {} -v \;
 
 info "-> copying mm/sm to server!"
-rsync -rvzc /tmp/mmsm_xtracted/* ./tf/
+rsync -rvzc --exclude='*.tar.gz' /tmp/mmsm_xtracted/* ./tf/
 
 info "-> fetching origin"
 git fetch origin
