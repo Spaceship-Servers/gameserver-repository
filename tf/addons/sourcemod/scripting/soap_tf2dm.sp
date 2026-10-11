@@ -21,7 +21,7 @@
 // ====[ CONSTANTS ]===================================================
 #define PLUGIN_NAME         "SOAP TF2 Deathmatch"
 #define PLUGIN_AUTHOR       "Icewind, MikeJS, Lange, Tondark - maintained by sappho.io"
-#define PLUGIN_VERSION      "4.4.4"
+#define PLUGIN_VERSION      "4.5.0b"
 #define PLUGIN_CONTACT      "https://steamcommunity.com/id/icewind1991, https://sappho.io"
 #define UPDATE_URL          "https://raw.githubusercontent.com/sapphonie/SOAP-TF2DM/master/updatefile.txt"
 
@@ -42,7 +42,7 @@ Handle g_hRegenTimer[MAXPLAYERS+1];
 Handle g_hRegenHP;
 Handle g_hRegenTick;
 Handle g_hRegenDelay;
-Handle g_hKillStartRegen;
+Handle g_hRegenOnKill;
 
 // Spawning
 bool g_bSpawnRandom;
@@ -96,9 +96,13 @@ bool g_bNoVelocityOnSpawn;
 Handle g_hDebugSpawns;
 int g_iDebugSpawns;
 
-
-// i don't care
+// stuff for debug show spwns
 Handle Timer_ShowSpawns;
+int te_modelidx;
+
+// mp_tourney convars
+Handle mp_tournament;
+Handle mp_tournament_readymode;
 
 // Regen damage given on kill
 #define RECENT_DAMAGE_SECONDS 10
@@ -128,7 +132,9 @@ char g_entIter[][] =
     "logic_relay",                      // DISABLE      - ^
     "item_teamflag",                    // DISABLE      - ^
     "trigger_capture_area",             // TELEPORT     - we tele these ents under the map by 5000 units to disable them - otherwise, huds bug out occasionally
-    "tf_logic_arena",                   // DELETE       - need to delete these, otherwise fight / spectate bullshit shows up on arena maps
+    "tf_logic_arena",                   // DELETE*      - need to delete these, otherwise fight / spectate bullshit shows up on arena maps
+                                        //                set mp_tournament to 1 to prevent this, since nuking the ents permanently breaks arena mode, for some dumb tf2 reason
+                                        //                if this is not acceptable for your use case, please open a github issue and i will address it, thank you!
     "func_regenerate",                  // DELETE       - deleting this ent is the only way to reliably prevent it from working in DM otherwise
     "func_respawnroom",                 // DELETE       - ^
     "func_respawnroomvisualizer",       // DELETE       - ^
@@ -173,7 +179,7 @@ public void OnPluginStart()
     g_hRegenHP              = CreateConVar("soap_regenhp", "1", "Health added per regeneration tick. Set to 0 to disable.", FCVAR_NOTIFY);
     g_hRegenTick            = CreateConVar("soap_regentick", "0.1", "Delay between regeration ticks.", FCVAR_NOTIFY);
     g_hRegenDelay           = CreateConVar("soap_regendelay", "5.0", "Seconds after damage before regeneration.", FCVAR_NOTIFY);
-    g_hKillStartRegen       = CreateConVar("soap_kill_start_regen", "1", "Start the heal-over-time regen immediately after a kill.", FCVAR_NOTIFY);
+    g_hRegenOnKill          = CreateConVar("soap_regen_on_kill", "0", "Start heal-over-time regen immediately after a kill. Replaces soap_kill_start_regen - cvar renamed and defaulted to 0 to maintain existing behavior.", FCVAR_NOTIFY);
     g_hSpawn                = CreateConVar("soap_spawn_delay", "1.5", "Spawn timer.", FCVAR_NOTIFY);
     g_hSpawnRandom          = CreateConVar("soap_spawnrandom", "1", "Enable random spawns.", FCVAR_NOTIFY);
     g_hTeamSpawnRandom      = CreateConVar("soap_teamspawnrandom", "0", "Enable random spawns independent of team", FCVAR_NOTIFY);
@@ -191,11 +197,15 @@ public void OnPluginStart()
     g_hDebugSpawns          = CreateConVar("soap_debugspawns", "0", "Set to 1 to draw boxes around spawn points when players spawn. Set to 2 to draw ALL spawn points constantly. For debugging.", FCVAR_NOTIFY, true, 0.0, true, 2.0);
     g_hEnableFallbackConfig = CreateConVar("soap_fallback_config", "1", "Enable falling back to spawns from other versions of the map if no spawns are configured for the current map.", FCVAR_NOTIFY);
 
+    // for determining whether to delete arena entities or not
+    mp_tournament           = FindConVar("mp_tournament");
+    mp_tournament_readymode = FindConVar("mp_tournament_readymode");
+
     // Hook convar changes and events
     HookConVarChange(g_hRegenHP,              handler_ConVarChange);
     HookConVarChange(g_hRegenTick,            handler_ConVarChange);
     HookConVarChange(g_hRegenDelay,           handler_ConVarChange);
-    HookConVarChange(g_hKillStartRegen,       handler_ConVarChange);
+    HookConVarChange(g_hRegenOnKill,          handler_ConVarChange);
     HookConVarChange(g_hSpawn,                handler_ConVarChange);
     HookConVarChange(g_hSpawnRandom,          handler_ConVarChange);
     HookConVarChange(g_hTeamSpawnRandom,      handler_ConVarChange);
@@ -212,7 +222,6 @@ public void OnPluginStart()
     HookConVarChange(g_hNoVelocityOnSpawn,    handler_ConVarChange);
     HookConVarChange(g_hDebugSpawns,          handler_ConVarChange);
     HookConVarChange(g_hEnableFallbackConfig, handler_ConVarChange);
-
 
     HookEvent("player_death", Event_player_death);
     HookEvent("player_hurt", Event_player_hurt);
@@ -237,7 +246,7 @@ public void OnPluginStart()
     // Create configuration file in cfg/sourcemod folder
     AutoExecConfig(true, "soap_tf2dm", "sourcemod");
 
-    g_normalizeMapRegex = new Regex("(_(a|b|beta|u|r|v|rc|f|final|comptf|ugc)?[0-9]*[a-z]?$)|([0-9]+[a-z]?$)", 0);
+    g_normalizeMapRegex = new Regex("(_((a|b|beta|u|r|v|rc|f|final|comptf|ugc)?[0-9]*[a-z]?)*$)|([0-9]+[a-z]?$)", 0);
 
     GetRealClientCount();
 
@@ -298,6 +307,10 @@ public void OnMapStart() {
     // Load the sound file played when a player is spawned.
     PrecacheSound("items/spawn_item.wav", true);
 
+    // precache this tempent all the time - it gets cleared off during mapchanges
+    // so if we just do it in OnPluginStart() we get a stale idx
+    te_modelidx = PrecacheModel("effects/beam_generic_2.vmt", true);
+
     // Begin the time check that prevents infinite rounds on A/D and KOTH maps.
     CreateTimeCheck();
 }
@@ -310,9 +323,6 @@ void InitSpawnSys()
     // get rid of any spawns we might have
     ClearArray(g_hRedSpawns);
     ClearArray(g_hBluSpawns);
-    // make new ones. size of 6 because origin * 3 + angles * 3
-    g_hRedSpawns = CreateArray(6);
-    g_hBluSpawns = CreateArray(6);
 
     g_bSpawnMap = false;
 
@@ -330,6 +340,7 @@ void InitSpawnSys()
     BuildPath(Path_SM, path, sizeof(path), "configs/soap/%s.cfg", map);
 
     // we got a local copy
+    // note this is case sensitive on linux 
     if (FileExists(path))
     {
         LoadMapConfig(map, path);
@@ -465,9 +476,10 @@ public void OnConfigsExecuted()
     g_iRegenHP                  = GetConVarInt(g_hRegenHP);
     g_fRegenTick                = GetConVarFloat(g_hRegenTick);
     g_fRegenDelay               = GetConVarFloat(g_hRegenDelay);
-    g_bKillStartRegen           = GetConVarBool(g_hKillStartRegen);
+    g_bKillStartRegen           = GetConVarBool(g_hRegenOnKill);
     g_fSpawn                    = GetConVarFloat(g_hSpawn);
     g_bSpawnRandom              = GetConVarBool(g_hSpawnRandom);
+    g_bTeamSpawnRandom          = GetConVarBool(g_hTeamSpawnRandom);
     g_fKillHealRatio            = GetConVarFloat(g_hKillHealRatio);
     g_fDamageHealRatio          = GetConVarFloat(g_hDamageHealRatio);
     StartStopRecentDamagePushbackTimer();
@@ -489,6 +501,7 @@ public void OnConfigsExecuted()
         Timer_ShowSpawns = CreateTimer(0.1, DebugShowSpawns, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
     }
     g_bEnableFallbackConfig = GetConVarBool(g_hEnableFallbackConfig);
+
     // reexec map config after grabbing cvars - for dm servers, to customize cvars per map etc.
     char map[64];
     GetCurrentMapLowercase(map, sizeof(map));
@@ -511,9 +524,13 @@ public void OnClientConnected(int client) {
     // Reset the player's damage given/received to 0.
     ResetPlayerDmgBasedRegen(client, true);
 
-    // Kills the annoying 30 second "waiting for players" at the start of a map.
-    //ServerCommand("mp_waitingforplayers_cancel 1");
-    SetConVarInt(FindConVar("mp_waitingforplayers_time"), 0);
+    // Kills the annoying 30 second "waiting for players" at the start of a map,
+    // but only when mp_tournament_readymode is disabled — setting this to 0 while
+    // readymode is on permanently bypasses the ready-up phase, making it non-functional.
+    if (!GetConVarBool(mp_tournament_readymode))
+    {
+        SetConVarInt(FindConVar("mp_waitingforplayers_time"), 0);
+    }
 }
 
 /* OnClientDisconnect()
@@ -547,7 +564,7 @@ public void handler_ConVarChange(Handle convar, const char[] oldValue, const cha
     {
         g_fRegenDelay = StringToFloat(newValue);
     }
-    else if (convar == g_hKillStartRegen)
+    else if (convar == g_hRegenOnKill)
     {
         if (StringToInt(newValue) >= 1)
         {
@@ -695,22 +712,23 @@ public void handler_ConVarChange(Handle convar, const char[] oldValue, const cha
     }
     else if (convar == g_hDebugSpawns)
     {
-        InitSpawnSys();
         if (StringToInt(newValue) <= 0)
         {
             g_iDebugSpawns = 0;
         }
         else if (StringToInt(newValue) == 1)
         {
+            LogMessage("doing debug spawns [1]");
             g_iDebugSpawns = 1;
         }
         else if (StringToInt(newValue) >= 2)
         {
             g_iDebugSpawns = 2;
-            LogMessage("doing debug spawns");
+            LogMessage("doing debug spawns [2]");
             delete Timer_ShowSpawns;
             Timer_ShowSpawns = CreateTimer(0.1, DebugShowSpawns, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
         }
+        InitSpawnSys();
     }
     else if (convar == g_hEnableFallbackConfig)
     {
@@ -927,8 +945,8 @@ public Action RandomSpawn(Handle timer, any clientid)
         (
             mins,                                       // upper corner
             maxs,                                       // lower corner
-            PrecacheModel("sprites/laser.vmt", true),   // model index
-            PrecacheModel("sprites/laser.vmt", true),   // halo index
+            te_modelidx,                                // model index
+            te_modelidx,                                // halo index
             0,                                          // startfame
             1,                                          // framerate
             life,                                       // lifetime
@@ -1098,13 +1116,16 @@ void ShowSpawnFor(int team)
         currentlyshowingcolor--;
     }
 
-
     // Put the spawn location into origin. we don't need angles. this is a box.
     float origin[3];
+    float angles[3];
 
     origin[0] = vectors[0];
     origin[1] = vectors[1];
     origin[2] = vectors[2];
+    angles[0] = vectors[3];
+    angles[1] = vectors[4];
+    angles[2] = vectors[5];
 
     // test if this spawn is even remotely sane
     if (TR_PointOutsideWorld(origin))
@@ -1128,6 +1149,19 @@ void ShowSpawnFor(int team)
         MASK_PLAYERSOLID,
         PlayerFilter
     );
+
+    float newpos[3];
+    float angvec[3];
+
+    GetAngleVectors(angles, angvec, NULL_VECTOR, NULL_VECTOR);
+
+    // scale the angles 200 units
+    ScaleVector(angvec, 64.0);
+
+    // add em
+    AddVectors(origin, angvec, newpos);
+
+    TE_DrawLazer(origin, newpos, {255,255,1,255});
 
     // blah blah fucking math shit
     AddVectors(origin, mins, mins);
@@ -1157,15 +1191,15 @@ void ShowSpawnFor(int team)
     (
         mins,                                       // upper corner
         maxs,                                       // lower corner
-        PrecacheModel("sprites/laser.vmt", true),   // model index
-        PrecacheModel("sprites/laser.vmt", true),   // halo index
+        te_modelidx ,                               // model index
+        te_modelidx ,                               // halo index
         0,                                          // startfame
         1,                                          // framerate
         life,                                       // lifetime
         2.5,                                        // Width
         2.5,                                        // endwidth
         5,                                          // fadelength
-        1.0,                                        // amplitude
+        0.0,                                        // amplitude
         color,                                      // color
         1                                           // speed
     );
@@ -1225,6 +1259,29 @@ stock void TE_SendBeamBoxToAll(float uppercorner[3], const float bottomcorner[3]
     TE_SendToAll();
 }
 
+// set up the laser sprite
+void TE_DrawLazer(float start[3], float end[3], int color[4])
+{
+    TE_SetupBeamPoints
+    (
+        start,          // startpos
+        end,            // endpos
+        te_modelidx,    // model idx
+        te_modelidx,    // halo idx
+        0,              // startframe
+        0,              // framerate
+        5.0,            // lifetime
+        2.5,            // starting width
+        2.5,            // ending width
+        0,              // fade time duration
+        0.0,            // amplitude
+        color,          // color
+        0               // beam speed
+    );
+    TE_SendToAll();
+}
+
+
 /* Respawn()
  *
  * Respawns a player on a delay.
@@ -1236,6 +1293,23 @@ public Action Respawn(Handle timer, int clientid)
     if (!IsValidClient(client))
     {
         return Plugin_Continue;
+    }
+
+    // a half zatoichi decapitation removes the victim's katana ~2s (TF_DEATH_ANIMATION_TIME) after death
+    // we respawn faster than that, so TF2 keeps the doomed katana on respawn and the player loses it right after
+    // remove it ourselves while they're still dead, so TF2 gives them a fresh one. see issue #61
+    if (!IsPlayerAlive(client))
+    {
+        int melee = GetPlayerWeaponSlot(client, TFWeaponSlot_Melee);
+        if (melee != -1)
+        {
+            char classname[64];
+            GetEntityClassname(melee, classname, sizeof(classname));
+            if (StrEqual(classname, "tf_weapon_katana"))
+            {
+                TF2_RemoveWeaponSlot(client, TFWeaponSlot_Melee);
+            }
+        }
     }
 
     TF2_RespawnPlayer(client);
@@ -1493,7 +1567,7 @@ public Action Event_player_death(Handle event, const char[] name, bool dontBroad
 
         // Give the killer regen-over-time if so configured.
         if (g_bKillStartRegen && !g_bRegen[attacker]) {
-            StartRegen(null, attacker);
+            StartRegen(null, GetClientUserId(attacker));
         }
     }
 
@@ -1744,7 +1818,14 @@ void DoEnt(int i, int entity)
         // remove arena logic (disabling doesn't properly disable the fight / spectate bullshit)
         if (StrContains(g_entIter[i], "tf_logic_arena", false) != -1)
         {
-            RemoveEntity(entity);
+            // Why am I not following the rest of the style of the plugin and storing this in a plugin var?
+            // Because GetConVar* is literally a pointer deref and it doesn't make any difference from a performance POV.
+            // Therefore, I don't care.
+            // -sappho
+            if (!GetConVarBool(mp_tournament))
+            {
+                RemoveEntity(entity);
+            }
         }
         // if ent is a func regen AND cabinets are off, remove it. otherwise skip
         else if (StrContains(g_entIter[i], "func_regenerate", false) != -1)
@@ -1782,7 +1863,8 @@ void DoEnt(int i, int entity)
         // we don't remove / disable because both cause issues/bugs otherwise
         else if (StrContains(g_entIter[i], "trigger_capture", false) != -1)
         {
-            TeleportEntity(entity, view_as<float>({0.0, 0.0, -5000.0}), NULL_VECTOR, NULL_VECTOR);
+            float hell[3] = {0.0, 0.0, -5000.0};
+            TeleportEntity(entity, hell, NULL_VECTOR, NULL_VECTOR);
         }
         else if (StrContains(g_entIter[i], "team_round_timer", false) != -1)
         {
@@ -1953,7 +2035,7 @@ void FixNearbyDoorRelatedThings(int ent)
 void ResetPlayers() {
     int id;
     if (FirstLoad == true) {
-        for (int i = 0; i < MaxClients; i++) {
+        for (int i = 1; i <= MaxClients; i++) {
             if (IsValidClient(i)) {
                 id = GetClientUserId(i);
                 CreateTimer(g_fSpawn, Respawn, id, TIMER_FLAG_NO_MAPCHANGE);
@@ -1962,7 +2044,7 @@ void ResetPlayers() {
 
         FirstLoad = false;
     } else {
-        for (int i = 0; i < MaxClients; i++) {
+        for (int i = 1; i <= MaxClients; i++) {
             if (IsValidClient(i)) {
                 id = GetClientUserId(i);
                 CreateTimer(0.1, StartRegen, id, TIMER_FLAG_NO_MAPCHANGE);
@@ -2098,6 +2180,11 @@ public bool GetConfigPath(const char[] map, char[] path, int maxlength)
     BuildPath(Path_SM, path, maxlength, "configs/soap");
     LogMessage("path %s", path);
     DirectoryListing dh = OpenDirectory(path);
+    // should never happen
+    if (dh == null)
+    {
+        return false;
+    }
     char file[128];
     char foundFile[128];
     bool foundMatch = false;
@@ -2112,6 +2199,7 @@ public bool GetConfigPath(const char[] map, char[] path, int maxlength)
             foundMatch = true;
         }
     }
+    delete dh;
 
     if (foundMatch)
     {
@@ -2132,9 +2220,8 @@ void GetCurrentMapLowercase(char[] map, int sizeofMap)
     GetCurrentMap(map, sizeofMap);
 
     // TF2 is case-insensitive when dealing with map names
-    for (int i = 0; i < sizeof(sizeofMap); ++i)
+    for (int i = 0; (i < sizeofMap && map[i] != 0x0); ++i)
     {
         map[i] = CharToLower(map[i]);
     }
-
 }
