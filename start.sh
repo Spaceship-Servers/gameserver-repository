@@ -25,3 +25,5 @@ steamcmd/steamcmd.sh +force_install_dir "${PWD}" +login anonymous +app_update 23
 #    ./srcds_run "$*"; \
 #perf inject --jit --input ./perf/"${startdate}"_perf.data --output ./perf/"${startdate}"_perf.jit.data; \
 #perf archive ./perf/"${startdate}"_perf.jit.data;
+
+
