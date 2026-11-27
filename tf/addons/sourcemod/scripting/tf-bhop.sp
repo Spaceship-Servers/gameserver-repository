@@ -15,6 +15,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#pragma semicolon 1
+#pragma newdecls required
+
 #include <sourcemod>
 #include <sdktools>
 #include <sdkhooks>
@@ -23,10 +26,7 @@
 #include <tf2attributes>
 #include <sourcescramble>
 
-#pragma semicolon 1
-#pragma newdecls required
-
-#define PLUGIN_VERSION	"1.8.0"
+#define PLUGIN_VERSION	"1.10.2"
 
 enum
 {
@@ -49,6 +49,7 @@ Cookie g_hCookieAutoJumpDisabled;
 Handle g_hSDKCallCanAirDash;
 
 ConVar sm_bhop_enabled;
+ConVar sm_bhop_enablebunnyhopping;
 ConVar sm_bhop_autojump;
 ConVar sm_bhop_autojump_falldamage;
 ConVar sm_bhop_duckjump;
@@ -72,18 +73,22 @@ public void OnPluginStart()
 	if (GetEngineVersion() != Engine_TF2)
 		SetFailState("This plugin is only compatible with Team Fortress 2");
 	
+	LoadTranslations("common.phrases");
 	LoadTranslations("tf-bhop.phrases");
 	
 	g_hMemoryPatches = new ArrayList(sizeof(MemoryPatchData));
 	
-	sm_bhop_enabled = CreateConVar("sm_bhop_enabled", "1", "When set, allows player speed to exceed maximum running speed.");
+	CreateConVar("sm_bhop_version", PLUGIN_VERSION, "The plugin version.", FCVAR_SPONLY | FCVAR_REPLICATED | FCVAR_NOTIFY | FCVAR_DONTRECORD);
+	sm_bhop_enabled = CreateConVar("sm_bhop_enabled", "1", "Whether to enable the plugin.");
 	sm_bhop_enabled.AddChangeHook(OnConVarChanged_EnablePlugin);
+	sm_bhop_enablebunnyhopping = CreateConVar("sm_bhop_enablebunnyhopping", "1", "When set, allows player speed to exceed maximum running speed.");
+	sm_bhop_enablebunnyhopping.AddChangeHook(OnConVarChanged_EnableMemoryPatch);
 	sm_bhop_autojump = CreateConVar("sm_bhop_autojump", "1", "When set, players automatically re-jump while holding the jump button.");
 	sm_bhop_autojump_falldamage = CreateConVar("sm_bhop_autojump_falldamage", "0", "When set, players will take fall damage while auto-bunnyhopping.");
 	sm_bhop_duckjump = CreateConVar("sm_bhop_duckjump", "1", "When set, allows jumping while ducked.");
 	sm_bhop_duckjump.AddChangeHook(OnConVarChanged_EnableMemoryPatch);
 	
-	g_hCookieAutoJumpDisabled = new Cookie("autobunnyhopping_disabled", "Do not automatically re-jump while holding jump button", CookieAccess_Protected);
+	g_hCookieAutoJumpDisabled = new Cookie("bhop_autojump_disable", "Do not automatically re-jump while holding jump button", CookieAccess_Protected);
 	
 	RegConsoleCmd("sm_bhop", ConCmd_ToggleAutoBunnyhopping, "Toggle auto-bunnyhopping preference");
 	
@@ -104,13 +109,13 @@ public void OnPluginStart()
 		SetFailState("Failed to find signature for function 'CTFPlayer::CanAirDash'");
 	}
 	
-	char platform[64];
+	char platform[16];
 	if (gameconf.GetKeyValue("Platform", platform, sizeof(platform)))
 	{
 		if (StrEqual(platform, "linux"))
-			CreateMemoryPatch(gameconf, "CTFGameMovement::PreventBunnyJumping::AllowBunnyJumping_Linux", sm_bhop_enabled);
+			CreateMemoryPatch(gameconf, "CTFGameMovement::PreventBunnyJumping::AllowBunnyJumping_Linux", sm_bhop_enablebunnyhopping);
 		else if (StrEqual(platform, "windows"))
-			CreateMemoryPatch(gameconf, "CTFGameMovement::PreventBunnyJumping::AllowBunnyJumping_Windows", sm_bhop_enabled);
+			CreateMemoryPatch(gameconf, "CTFGameMovement::PreventBunnyJumping::AllowBunnyJumping_Windows", sm_bhop_enablebunnyhopping);
 		else
 			SetFailState("Unknown or unsupported platform '%s'", platform);
 	}
@@ -120,12 +125,14 @@ public void OnPluginStart()
 	delete gameconf;
 }
 
+public void OnPluginEnd()
+{
+	TogglePlugin(false);
+}
+
 public void OnConfigsExecuted()
 {
-	if (g_bIsEnabled != sm_bhop_enabled.BoolValue)
-	{
-		TogglePlugin(sm_bhop_enabled.BoolValue);
-	}
+	TogglePlugin(sm_bhop_enabled.BoolValue);
 }
 
 public void OnClientPutInServer(int client)
@@ -157,11 +164,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
 	{
 		if (buttons & IN_JUMP)
 		{
-			if (g_bInJumpRelease[client] && (CanAirDash(client) || CanDeployParachute(client)))
-			{
-				g_bInJumpRelease[client] = false;
-			}
-			else if (CanBunnyhop(client))
+			bool bWasInJumpRelease = g_bInJumpRelease[client];
+			g_bInJumpRelease[client] = false;
+
+			if (!(bWasInJumpRelease && (CanAirDash(client) || CanDeployParachute(client))) && CanBunnyhop(client))
 			{
 				g_bInTriggerPush = false;
 				
@@ -193,18 +199,12 @@ public void OnClientCookiesCached(int client)
 {
 	if (!g_bIsEnabled)
 		return;
-	
-	char value[11];
-	g_hCookieAutoJumpDisabled.Get(client, value, sizeof(value));
-	
-	StringToIntEx(value, g_bDisabledAutoBhop[client]);
+
+	g_bDisabledAutoBhop[client] = g_hCookieAutoJumpDisabled.GetInt(client) != 0;
 }
 
 void OnConVarChanged_EnablePlugin(ConVar convar, const char[] oldValue, const char[] newValue)
 {
-	if (g_bIsEnabled == convar.BoolValue)
-		return;
-	
 	TogglePlugin(convar.BoolValue);
 }
 
@@ -229,11 +229,15 @@ void OnConVarChanged_EnableMemoryPatch(ConVar convar, const char[] oldValue, con
 
 Action ConCmd_ToggleAutoBunnyhopping(int client, int args)
 {
+	if (client == 0)
+	{
+		ReplyToCommand(client, "%t", "Command is in-game only");
+		return Plugin_Handled;
+	}
+
 	bool bValue = g_bDisabledAutoBhop[client] = !g_bDisabledAutoBhop[client];
 	
-	char value[11];
-	if (IntToString(bValue, value, sizeof(value)))
-		g_hCookieAutoJumpDisabled.Set(client, value);
+	g_hCookieAutoJumpDisabled.SetInt(client, bValue);
 	
 	ReplyToCommand(client, "%t", bValue ? "Auto-bunnyhopping disabled" : "Auto-bunnyhopping enabled");
 	
@@ -253,12 +257,18 @@ Action OnClientTakeDamage(int victim, int &attacker, int &inflictor, float &dama
 
 bool HitTrigger(int entity)
 {
-	char classname[16];
+	char classname[13];
 	if (GetEntityClassname(entity, classname, sizeof(classname)) && StrEqual(classname, "trigger_push"))
 	{
 		float pushDir[3];
 		GetEntPropVector(entity, Prop_Data, "m_vecPushDir", pushDir);
-		if (pushDir[2] > 0.0)
+
+		float angles[3], fwd[3], right[3], up[3];
+		GetEntPropVector(entity, Prop_Data, "m_angAbsRotation", angles);
+		GetAngleVectors(angles, fwd, right, up);
+		float worldZ = pushDir[0] * fwd[2] - pushDir[1] * right[2] + pushDir[2] * up[2];
+
+		if (worldZ > 0.0)
 		{
 			Handle trace = TR_ClipCurrentRayToEntityEx(MASK_ALL, entity);
 			bool didHit = TR_DidHit(trace);
@@ -274,6 +284,9 @@ bool HitTrigger(int entity)
 
 void TogglePlugin(bool bEnable)
 {
+	if (g_bIsEnabled == bEnable)
+		return;
+
 	g_bIsEnabled = bEnable;
 	
 	for (int i = 0; i < g_hMemoryPatches.Length; i++)
@@ -319,8 +332,7 @@ void CreateMemoryPatch(GameData gameconf, const char[] name, ConVar convar)
 bool CanBunnyhop(int client)
 {
 	return !g_bDisabledAutoBhop[client]
-		&& !g_bInJumpRelease[client]
-		&& GetEntPropEnt(client, Prop_Send, "m_hVehicle") == -1
+		&& GetEntPropEnt(client, Prop_Data, "m_hVehicle") == -1
 		&& GetEntProp(client, Prop_Data, "m_nWaterLevel") < WL_Waist
 		&& GetEntityMoveType(client) != MOVETYPE_NONE
 		&& !TF2_IsPlayerInCondition(client, TFCond_HalloweenGhostMode)
@@ -329,10 +341,10 @@ bool CanBunnyhop(int client)
 
 bool CanAirDash(int client)
 {
-	return g_hSDKCallCanAirDash ? SDKCall(g_hSDKCallCanAirDash, client) : false;
+	return SDKCall(g_hSDKCallCanAirDash, client);
 }
 
 bool CanDeployParachute(int client)
 {
-	return TF2Attrib_HookValueInt(0, "parachute_attribute", client) ? !TF2Attrib_HookValueInt(0, "parachute_disabled", client) : false;
+	return TF2Attrib_HookValueInt(0, "parachute_attribute", client) != 0;
 }
