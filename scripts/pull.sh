@@ -43,6 +43,13 @@ done
 git config --global user.email "sappho@sappho.io"
 git config --global user.name "Spaceship TF Prod"
 
+# without git-lfs, the reset below writes lfs pointer files instead of plugins and extensions
+command -v git-lfs >/dev/null || {
+    error "git-lfs is not installed, refusing to deploy lfs pointer files"
+    hook "git-lfs is not installed, refusing to deploy!"
+    exit 1
+}
+
 info "Finding empty objects"
 numemptyobjs=$(find .git/objects/ -type f -empty | wc -l)
 if (( numemptyobjs > 0 )); then
