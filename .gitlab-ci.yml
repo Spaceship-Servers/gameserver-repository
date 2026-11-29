@@ -1,10 +1,19 @@
 stages:
+    - check
     - fastdl
     - getmmsm
     - deploy
 #    - gitguardian
     - github
 
+
+# fail if a file that .gitattributes sends to lfs was committed raw
+lfs-pointers:
+  stage: check
+  script: git lfs fsck --pointers --dry-run HEAD
+  needs: []
+  tags:
+    - chi-new
 
 fastdl:
   stage: fastdl
@@ -29,7 +38,7 @@ deploy:
   script: ionice -c idle nice -19 chrt -i 0 bash ./scripts/ci.sh
   only:
     - master
-  needs: [getmmsm]
+  needs: [getmmsm, lfs-pointers]
   tags:
     - chi-new
 
