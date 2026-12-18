@@ -1,0 +1,24 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "srcds-password"
+description = "rcon/sv/tv password left after scrubbing"
+regex = '''(?i)(?:rcon|sv|tv)_password[ \t]+"?([^"\s]+)'''
+secretGroup = 1
+keywords = ["_password"]
+[rules.allowlist]
+regexes = ['''\*\*\*REMOVED\*\*\*''']
+
+[[rules]]
+id = "srcds-gslt"
+description = "game server login token"
+regex = '''(?i)sv_setsteamaccount[ \t]+"?([0-9a-f]{32})'''
+secretGroup = 1
+keywords = ["sv_setsteamaccount"]
+
+[[rules]]
+id = "discord-webhook"
+description = "discord webhook url"
+regex = '''discord(?:app)?\.com/api/webhooks/\d+/[\w-]+'''
+keywords = ["webhooks"]

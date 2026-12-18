@@ -1,0 +1,7 @@
+regex:(?i)((?:rcon|sv|tv)_password)[ \t]+(?:"[^"\r\n]+"|[^"\s]\S*)==>\1 "***REMOVED***"
+regex:(?i)(sv_setsteamaccount)[ \t]+"?[0-9a-f]{32}"?==>\1 "***REMOVED***"
+regex:(?i)(api_?key"?[ \t]+)"[^"\r\n]+"==>\1"***REMOVED***"
+regex:(?i)(sentry_dsn_url"?[ \t]+)"[^"\r\n]+"==>\1"***REMOVED***"
+regex:(?i)("pass(?:word)?"[ \t]+)"[^"\r\n]+"==>\1"***REMOVED***"
+regex:(?i)discord(?:app)?\.com/api/webhooks/[^\s"']+==>***REMOVED WEBHOOK***
+regex:hooks\.slack\.com/services/[^\s"']+==>***REMOVED WEBHOOK***

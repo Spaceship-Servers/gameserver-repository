@@ -18,8 +18,8 @@ lfs-pointers:
 fastdl:
   stage: fastdl
   script: ionice -c idle nice -19 chrt -i 0 bash ./scripts/fastdl.sh
-  only:
-    - master
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master" && $CI_COMMIT_MESSAGE !~ /\[deploy skip\]/
   needs: []
   tags:
     - chi-new
@@ -27,8 +27,8 @@ fastdl:
 getmmsm:
   stage: getmmsm
   script: ionice -c idle nice -19 chrt -i 0 bash ./scripts/getmmsm.sh
-  only:
-    - master
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master" && $CI_COMMIT_MESSAGE !~ /\[deploy skip\]/
   needs: []
   tags:
     - chi-new
@@ -36,8 +36,8 @@ getmmsm:
 deploy:
   stage: deploy
   script: ionice -c idle nice -19 chrt -i 0 bash ./scripts/ci.sh
-  only:
-    - master
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master" && $CI_COMMIT_MESSAGE !~ /\[deploy skip\]/
   needs: [getmmsm, lfs-pointers]
   tags:
     - chi-new
@@ -53,11 +53,35 @@ deploy:
 #  - master
 #
 
-github:
+build-image:
   stage: github
-  script: ionice -c idle nice -19 chrt -i 0 bash ./scripts/gh.sh
-  only:
-    - master
+  image: docker:cli
+  services:
+    - docker:dind
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login $CI_REGISTRY -u $CI_REGISTRY_USER --password-stdin
+    - docker build -t $CI_REGISTRY_IMAGE/gh-mirror:latest -f scripts/gh.Dockerfile scripts
+    - docker push $CI_REGISTRY_IMAGE/gh-mirror:latest
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master"
+      changes:
+        - scripts/gh.Dockerfile
   needs: []
   tags:
-    - of-gitlab
+    - saas-linux-small-amd64
+
+github:
+  stage: github
+  image: $CI_REGISTRY_IMAGE/gh-mirror:latest
+  variables:
+    GIT_DEPTH: 1
+    GIT_LFS_SKIP_SMUDGE: 1
+  script: bash ./scripts/gh.sh
+  resource_group: github
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master"
+  needs:
+    - job: build-image
+      optional: true
+  tags:
+    - gh-mirror-runner
